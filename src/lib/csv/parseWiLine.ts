@@ -69,6 +69,7 @@ interface WiLineColumnMap {
   prix: number;        // Price in euros
   inseree: number;     // Inserted
   rendue: number;      // Change returned
+  transactionNo: number; // "N° Transaction" (current export), -1 if absent
 }
 
 /**
@@ -101,6 +102,7 @@ function detectWiLineColumns(headers: string[]): WiLineColumnMap | null {
     prix: findColumn([/^prix$/i]),
     inseree: findColumn([/ins[ée]r[ée]e/i, 'inseree']),
     rendue: findColumn([/rendue?/i, 'rendu']),
+    transactionNo: findColumn([/^n.?\s*transaction/i, /^n°\s*transaction/i]),
   };
 
   // Handle WiLine special case: first col is date, second col (empty header) is time
@@ -147,6 +149,13 @@ function parseWiLineDate(dateStr: string): string | null {
   if (!dateStr || !dateStr.trim()) return null;
   
   const trimmed = dateStr.trim();
+  
+  // Current Wi-Line export: "YYYY-MM-DD HH:MM:SS" in a single Date/Heure column
+  const iso = trimmed.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/);
+  if (iso) {
+    const [, y, m, d] = iso;
+    return `${y}-${m.padStart(2, '0')}-${d.padStart(2, '0')}`;
+  }
   
   // Match DD/MM/YYYY with optional time
   const match = trimmed.match(/^(\d{1,2})[\/\-\.](\d{1,2})[\/\-\.](\d{4})/);
@@ -423,7 +432,9 @@ export function parseWiLineCsvFile(
     
     // Parse date and time
     const date_iso = parseWiLineDate(dateStr);
-    const time = parseWiLineTime(timeStr);
+    // Time is either in its own column (older export) or after the date (current export)
+    const time = parseWiLineTime(timeStr) ?? parseWiLineTime((dateStr.trim().split(/\s+/)[1] || ''));
+    const transactionNo = columnMap.transactionNo >= 0 ? (rawData[columnMap.transactionNo] || '').trim() : '';
     
     // Log first parsed row
     if (rowIndex < 3) {
@@ -511,8 +522,8 @@ export function parseWiLineCsvFile(
       
       // WiLine specific
       provider: 'wiline',
-      external_id: `wiline:${date_iso}:${time}:${selection}`,
-      transaction_no: `${date_iso}:${time}:${selection}`,
+      external_id: transactionNo ? `wiline:tx:${transactionNo}` : `wiline:${date_iso}:${time}:${selection}`,
+      transaction_no: transactionNo || `${date_iso}:${time}:${selection}`,
       type_raw: typeRaw || null,
       label: description || null,
       operation_type: operationType,

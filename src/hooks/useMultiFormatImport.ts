@@ -9,7 +9,7 @@ import { useState, useCallback } from "react";
 import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/hooks/useAuth";
 import { format } from "date-fns";
-import { buildDedupeKeyHashed, buildWiLineDedupeKey } from "@/lib/csv/buildDedupeKey";
+import { buildDedupeKeyHashed, buildWiLineDedupeKey, buildEventsDedupeKey } from "@/lib/csv/buildDedupeKey";
 import { normMode, round2 } from "@/lib/csv/businessRules";
 import { useAnalyticsRefresh } from "@/hooks/useAnalyticsRefresh";
 import { MultiCsvParsedRow } from "@/lib/csv/multiCsvTypes";
@@ -141,6 +141,12 @@ export function useMultiFormatImport() {
             dedupeKey = buildWiLineDedupeKey({
               siteId,
               transactionNo: row.transaction_no,
+            });
+          } else if (row.detected_type === 'events' && row.transaction_no) {
+            // Touch'n'Pay: use the unique row id of the export
+            dedupeKey = buildEventsDedupeKey({
+              siteId,
+              eventId: row.transaction_no,
             });
           } else {
             // Standard: use existing dedupe key pattern

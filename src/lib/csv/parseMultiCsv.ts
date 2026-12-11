@@ -75,7 +75,22 @@ function parseDateToIso(dateStr: string): string | null {
   
   const trimmed = dateStr.trim();
   
-  // Try ISO format first
+  // ISO date read as text (YYYY-MM-DD with optional time): no conversion to UTC,
+  // which would shift late-evening transactions to the previous or next day.
+  const isoText = trimmed.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/);
+  if (isoText) {
+    const [, y, m, d] = isoText;
+    return `${y}-${m.padStart(2, '0')}-${d.padStart(2, '0')}`;
+  }
+  
+  // French format read as text: DD/MM/YYYY, DD-MM-YYYY or DD.MM.YYYY (optional time)
+  const frenchText = trimmed.match(/^(\d{1,2})[/.-](\d{1,2})[/.-](\d{4})/);
+  if (frenchText) {
+    const [, d, m, y] = frenchText;
+    return `${y}-${m.padStart(2, '0')}-${d.padStart(2, '0')}`;
+  }
+  
+  // Fallback: other formats understood by Date
   const isoDate = new Date(trimmed);
   if (!isNaN(isoDate.getTime())) {
     return isoDate.toISOString().split('T')[0];
@@ -244,6 +259,18 @@ export function parseMultiCsvFile(
   }
   
   const isEventsFormat = detectedFormat === 'events';
+  
+  // Touch'n'Pay "Events" export: amounts in cents, "price" = item price,
+  // "amount" = money inserted, "detail" = status (rejected, freesale, simplypay...).
+  // Map them by exact name: the generic patterns map "amount" as the price.
+  const eventsDetailIdx = isEventsFormat ? headers.indexOf('detail') : -1;
+  const eventsIdIdx = isEventsFormat ? headers.indexOf('id') : -1;
+  if (isEventsFormat) {
+    const priceIdx = headers.indexOf('price');
+    const amountIdx = headers.indexOf('amount');
+    if (priceIdx >= 0) columnMap.price = priceIdx;
+    if (amountIdx >= 0) columnMap.amount = amountIdx;
+  }
   const isLmControl = detectedFormat === 'lm_control';
   
   const rows: MultiCsvParsedRow[] = [];
@@ -254,10 +281,28 @@ export function parseMultiCsvFile(
     
     if (!rawData.some(cell => cell.trim())) continue;
     
-    // For Events format, skip non-vend rows
+    // Touch'n'Pay revenue rules (validated by LavCom, 11/12/2026):
+    // CA = sales paid by card or cash + loyalty top-ups paid by card or cash.
+    // - vend + detail empty + cb/esp            -> CA (price column)
+    // - topup + esp (cash loyalty top-up)       -> CA (amount column)
+    // - topup + CB                              -> ignored (already counted by the "rech CB" sale)
+    // - vend + fi (loyalty card spending)       -> ignored (money counted at top-up)
+    // - detail rejected (card refused), freesale -> ignored
+    // - technical events (reset, eject, finCycleNotificaton) -> ignored
+    let eventsCashTopup = false;
     if (isEventsFormat) {
       const type = columnMap.type !== undefined ? rawData[columnMap.type]?.toLowerCase()?.trim() : '';
-      if (type !== 'vend') continue;
+      const detail = eventsDetailIdx >= 0 ? (rawData[eventsDetailIdx] || '').toLowerCase().trim() : '';
+      const mode = columnMap.payment_mode !== undefined ? (rawData[columnMap.payment_mode] || '').toLowerCase().trim() : '';
+      if (type === 'topup') {
+        if (mode !== 'esp') continue;
+        eventsCashTopup = true;
+      } else if (type !== 'vend') {
+        continue;
+      } else {
+        if (detail === 'rejected' || detail === 'freesale') continue;
+        if (mode === 'fi') continue;
+      }
     }
     
     // For LM Control format, skip non-"Démarrage" rows (only machine starts, not rechargement)
@@ -270,7 +315,9 @@ export function parseMultiCsvFile(
     const dateStr = columnMap.date !== undefined ? rawData[columnMap.date] : '';
     const timeStr = columnMap.time !== undefined ? rawData[columnMap.time] : '';
     let modeStr = columnMap.payment_mode !== undefined ? rawData[columnMap.payment_mode] : '';
-    const machineStr = columnMap.machine !== undefined ? rawData[columnMap.machine] : '';
+    const machineStr = eventsCashTopup
+      ? 'Rechargement espèces'
+      : (columnMap.machine !== undefined ? rawData[columnMap.machine] : '');
     const programStr = columnMap.program !== undefined ? rawData[columnMap.program] : '';
     
     // For LM Control format: detect payment mode from numeric columns
@@ -317,6 +364,13 @@ export function parseMultiCsvFile(
       amount_cents = price_cents;
     }
     
+    // Cash loyalty top-up: the "price" column is 0, the money is in "amount"
+    if (eventsCashTopup) {
+      price_cents = inserted_cents;
+      amount_cents = inserted_cents;
+      change_cents = 0;
+    }
+    
     // Determine validation status
     const errors: string[] = [];
     let status: 'importable' | 'to_review' | 'invalid' = 'importable';
@@ -359,6 +413,10 @@ export function parseMultiCsvFile(
       status,
       errors,
       selected: status === 'importable', // Auto-select importable rows
+      // Touch'n'Pay: unique row id of the export, used for deduplication
+      ...(isEventsFormat && eventsIdIdx >= 0 && rawData[eventsIdIdx]?.trim()
+        ? { transaction_no: rawData[eventsIdIdx].trim(), external_id: `touchnpay:${rawData[eventsIdIdx].trim()}` }
+        : {}),
     });
   }
   

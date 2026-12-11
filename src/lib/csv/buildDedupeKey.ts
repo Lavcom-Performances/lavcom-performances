@@ -259,3 +259,15 @@ export function buildWiLineDedupeKey(params: {
   ];
   return md5(parts.join('|'));
 }
+
+/**
+ * Build dedupe key for Touch'n'Pay "Events" rows, from the unique row id of the export.
+ * Two identical sales in the same minute (same price, same payment mode) are distinct
+ * sales: a key built from date, minute and amount would drop one of them.
+ */
+export function buildEventsDedupeKey(params: {
+  siteId: string;
+  eventId: string;
+}): string {
+  return md5([params.siteId, 'touchnpay', params.eventId].join('|'));
+}
