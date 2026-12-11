@@ -199,7 +199,7 @@ export function YearComparisonChart() {
               }}
               formatter={(value: number, name: string) => [
                 `${value.toLocaleString("fr-FR")} €`, 
-                name === "previous" ? previousYear : currentYear
+                String(name === "previous" ? previousYear : currentYear)
               ]}
             />
             <Legend 
